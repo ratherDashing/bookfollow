@@ -293,10 +293,11 @@ class Tracker:
                 self.sched_at = when
                 self.run = [(when, cur)]
                 note = "moved on -> assuming playing"
-                # a full report interval of movement also says how fast it is going
+                # Play may have been pressed at any moment since the last report, so the movement
+                # is only a lower bound on the speed: it can show the speed went up, never down.
                 implied = da / dw
                 if dw >= 10 and RATE_MIN <= implied <= RATE_MAX and \
-                        abs(da - self.rate * dw) > max(2.0, 0.07 * self.rate * dw):
+                        da - self.rate * dw > max(2.0, 0.07 * self.rate * dw):
                     self.rate, self.rate_known = snap(implied), True
                     note += " at a new speed"
             else:

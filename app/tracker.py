@@ -166,6 +166,22 @@ class Tracker:
         self.log("pause report at %.1f" % cur)
         return True
 
+    def playing_at(self, cur, when):
+        """An exact position from the player while it is known to be playing, outside its timer
+        (the app syncs when it goes to the background). Carry on from there at the same speed."""
+        if cur != int(cur):
+            self.whole = False
+        self.moving = True
+        self.raw = (when, cur)
+        self.t, self.at = cur, when
+        self.run = [(when, cur)]
+        self.paused_pos, self.paused_at = cur, None
+        self.play_at = None
+        self.tentative_until = when + self.max_gap() + 2.5
+        # the app's report timer keeps its own beat, so the next report is due within one interval
+        self.log("playing at %.1f (sync outside the timer)" % cur)
+        return True
+
     def jump(self, cur, when):
         """The position was moved from our side while paused (the reader asked for it)."""
         self.moving, self.run, self.tentative_until = False, [], None

@@ -398,6 +398,10 @@ class Client:
                         cur, upd = await loop.run_in_executor(None, abs_progress, self.book.abs_id)
                     else:
                         cur = None
+                    tr = self.tracker
+                    if cur is not None and not tr.moving and tr.paused_pos is not None \
+                            and 0 <= tr.paused_pos - cur < 5.0:
+                        cur = None       # the app's rounded-down copy of a pause we know exactly
                     changed = self.tracker.feed(cur, upd) if cur is not None else False
                     if self.dirty:
                         changed, self.dirty = True, False

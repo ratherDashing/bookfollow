@@ -138,10 +138,20 @@ class Book:
         lo = max(0, bisect.bisect_right(self.s_ts, t - WINDOW_BACK) - 1)
         hi = min(len(self.s_ts), bisect.bisect_right(self.s_ts, t + WINDOW_AHEAD) + 1)
         pts = []
+        prev = None
         for i in range(lo, hi):
             x = self.xpath(i)
-            if x:
-                pts.append([round(self.s_ts[i], 2), x])
+            if not x:
+                continue
+            # A sentence that starts inside an inline element (italics, say) comes back as the
+            # start of its paragraph. Going there would shade text already read, so leave that
+            # sentence out: the one before it stays shaded until the next good position.
+            block, _sep, off = x.rpartition(".")
+            off = int(off) if off.isdigit() else 0
+            if prev and prev[0] == block and off < prev[1]:
+                continue
+            prev = (block, off)
+            pts.append([round(self.s_ts[i], 2), x])
         return pts
 
 

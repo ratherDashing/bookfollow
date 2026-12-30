@@ -300,6 +300,14 @@ class Tracker:
                         da - self.rate * dw > max(2.0, 0.07 * self.rate * dw):
                     self.rate, self.rate_known = snap(implied), True
                     note += " at a new speed"
+            elif timed:
+                # the app's timer only runs while it plays: wherever this is, it is playing there
+                self.moving = True
+                self.tentative_until = when + self.max_gap() + 2.5
+                self.play_at = None
+                self.sched_at = when
+                self.run = [(when, cur)]
+                note = "timer report from a new place -> playing"
             else:
                 self.run = []
                 note = "moved while paused"                # scrubbed without playing

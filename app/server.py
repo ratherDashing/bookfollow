@@ -295,6 +295,23 @@ if os.getenv("TAP_LOG", "0") == "1":
         TAP_FILE = None
 
 
+HEARD_FILE = os.path.join(STATE_DIR, "heard.json")
+LAST_HEARD = {}   # abs_id -> (time, position) of the player's own last report; survives restarts
+try:
+    LAST_HEARD.update({k: tuple(v) for k, v in json.load(open(HEARD_FILE)).items()})
+except Exception:
+    pass
+
+
+def remember_heard():
+    try:
+        with open(HEARD_FILE + ".tmp", "w") as f:
+            json.dump(LAST_HEARD, f)
+        os.replace(HEARD_FILE + ".tmp", HEARD_FILE)
+    except OSError:
+        pass
+
+
 def new_tracker(abs_id):
     tr = Tracker(rate=RATES.get(abs_id, RATES.get("*", 1.0)), rate_known=abs_id in RATES,
                  log=lambda msg: log.info("%s", msg))
@@ -465,6 +482,13 @@ async def handle(ws):
                 if ABS_POLL:
                     try:
                         cur, upd = await asyncio.get_running_loop().run_in_executor(None, abs_progress, abs_id)
+                        heard = LAST_HEARD.get(abs_id)
+                        if heard and abs(heard[1] - cur) > 0.5:
+                            # the stored progress may have been written since by a sync tool
+                            # (BookBridge); what the player itself last said is the audio's place
+                            log.info("starting from the player's last report %.1f, not the stored %.1f",
+                                     heard[1], cur)
+                            cur, upd = heard[1], heard[0]
                         cl.tracker.seed(cur, upd)
                     except Exception as e:
                         log.warning("could not read the starting position: %r", e)
@@ -644,6 +668,8 @@ def tap_report(method, uri, data, now, hdr=None):
             # with the next play starting from the exact position, so: paused, exactly here.
             kind = "pause"
         seen["report"] = (now, cur, "sync" if burst else kind)
+        LAST_HEARD[item] = (now, cur)
+        remember_heard()
     else:
         return
     when = now

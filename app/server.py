@@ -388,7 +388,7 @@ class Client:
                     if sim:
                         cur = sim["t"] + (now - sim["at"]) * sim["rate"]
                         # imitate a player that reports every few seconds
-                        step = sim.get("every", 5)
+                        step = sim.get("every", 20)
                         rep = sim["at"] + int((now - sim["at"]) / step) * step
                         cur, upd = sim["t"] + (rep - sim["at"]) * sim["rate"], rep
                         if sim.get("paused"):
@@ -503,7 +503,7 @@ async def admin(reader, writer):
                 SIM.pop(cmd["abs_id"], None)
             else:
                 SIM[cmd["abs_id"]] = {"t": float(cmd["t"]), "rate": float(cmd.get("rate", 1.0)),
-                                      "at": time.time(), "every": float(cmd.get("every", 5)),
+                                      "at": time.time(), "every": float(cmd.get("every", 20)),
                                       "paused": bool(cmd.get("paused"))}
         elif op == "marks":
             out["marks"] = list(MARKS)
@@ -666,7 +666,59 @@ def tap_report(method, uri, data, now, hdr=None):
 TAP_HOOKS.append(tap_report)
 
 
+ABS_SOCKET = os.getenv("ABS_SOCKET", "1") == "1"
+
+
+def abs_socket_thread(loop):
+    """Listen on Audiobookshelf's own live socket for the player's progress reports.
+
+    The server announces every report a player makes to that user's other connections
+    (user_item_progress_updated), so this sees each report the moment it lands, for this
+    account only, with no reverse-proxy set-up. What it cannot see is the request a player
+    makes when play is pressed; the optional tap adds that.
+    """
+    import socketio
+    sio = socketio.Client(reconnection=True, reconnection_delay=2, reconnection_delay_max=30)
+
+    @sio.event
+    def connect():
+        sio.emit("auth", ABS_KEY)
+
+    @sio.on("init")
+    def init(d):
+        log.info("listening to Audiobookshelf as %s", (d or {}).get("username", "?"))
+
+    @sio.on("auth_failed")
+    def auth_failed(*a):
+        log.warning("Audiobookshelf refused the API key on its live socket; falling back to polling")
+
+    @sio.on("user_item_progress_updated")
+    def progress(d):
+        try:
+            if "bookfollow" in str(d.get("deviceDescription") or "").lower():
+                return                           # our own write coming back
+            mp = d.get("data") or {}
+            body = {"libraryItemId": mp["libraryItemId"], "currentTime": float(mp["currentTime"])}
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return
+        now = time.time()
+        if TAP_FILE:
+            TAP_FILE.info("SOCKET %s %s", d.get("deviceDescription"), json.dumps(body))
+        loop.call_soon_threadsafe(tap_report, "POST", "/socket", body, now)
+
+    while True:
+        try:
+            sio.connect(ABS_URL, transports=["websocket"])
+            sio.wait()
+        except Exception as e:
+            log.warning("Audiobookshelf live socket: %r", e)
+        time.sleep(15)
+
+
 async def main():
+    if ABS_KEY and ABS_POLL and ABS_SOCKET:
+        import threading
+        threading.Thread(target=abs_socket_thread, args=(asyncio.get_running_loop(),), daemon=True).start()
     tap_srv = await asyncio.start_server(tap, "0.0.0.0", TAP_PORT)
     async with websockets.serve(handle, "0.0.0.0", PORT, ping_interval=20, ping_timeout=40):
         srv = await asyncio.start_server(admin, "0.0.0.0", ADMIN_PORT)

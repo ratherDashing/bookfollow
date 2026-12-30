@@ -131,7 +131,12 @@ function AudioFollow:jumpAudio(pos0, pos1, fallback)
         self:start()                 -- connects and tells the server which book this is
         if not self.following then return end
     end
-    self:sendJson{ type = "seek", text = text, frac = frac }
+    local msg = { type = "seek", text = text, frac = frac }
+    if self.ws and self.ws.ready then
+        self:sendJson(msg)
+    else
+        self.pending_seek = msg          -- sent as soon as the connection is up
+    end
 end
 
 function AudioFollow:onHoldJump(ges)
@@ -286,7 +291,13 @@ function AudioFollow:ensureLink(quiet)
         return false
     end
     local host, port = self.server:match("^([^:]+):?(%d*)$")
-    local ws, err = WS.connect(host or self.server, tonumber(port) or 8092, "/", 4)
+    if not host or host:find("[/%s]") then
+        if not quiet then
+            UIManager:show(InfoMessage:new{ text = _("The server address should look like 192.168.1.10:8092."), timeout = 5 })
+        end
+        return false
+    end
+    local ws, err = WS.connect(host, tonumber(port) or 8092, "/", 6)   -- returns at once
     if not ws then
         logger.warn("AudioFollow: connect failed:", err)
         if not quiet then
@@ -295,12 +306,21 @@ function AudioFollow:ensureLink(quiet)
         return false
     end
     self.ws = ws
+    self.link_quiet = quiet
+    UIManager:unschedule(self.tick_fn)
+    UIManager:scheduleIn(0.1, self.tick_fn)       -- the tick finishes the connection
+    return true
+end
+
+-- called from the tick once the connection is up
+function AudioFollow:onLinked()
     self.last_status = 0
     self:sendJson{ type = "hello", device = Device.model or "koreader",
                    doc = self.following and self:docDigest() or nil }
-    UIManager:unschedule(self.tick_fn)
-    UIManager:scheduleIn(TICK, self.tick_fn)
-    return true
+    if self.pending_seek then
+        self:sendJson(self.pending_seek)
+        self.pending_seek = nil
+    end
 end
 
 function AudioFollow:dropLink()
@@ -507,6 +527,22 @@ end
 
 function AudioFollow:tick()
     if self.restarting or self.dead then return end
+    if self.ws and not self.ws.ready and not self.ws.closed then
+        local ok, err = self.ws:step()
+        if ok then
+            self:onLinked()
+        elseif ok == nil then
+            logger.warn("AudioFollow: connect failed:", err)
+            if not self.link_quiet then
+                UIManager:show(InfoMessage:new{ text = _("Cannot reach the bookfollow server: ") .. tostring(err), timeout = 4 })
+                self.link_quiet = true
+            end
+        else
+            UIManager:unschedule(self.tick_fn)
+            UIManager:scheduleIn(0.1, self.tick_fn)
+            return
+        end
+    end
     if self.ws then
         for __, raw in ipairs(self.ws:poll()) do
             local ok, m = pcall(rapidjson.decode, raw)

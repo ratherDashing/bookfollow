@@ -59,9 +59,14 @@ narration reaches the break.
 
 ### The tap
 
-Polling Audiobookshelf once a second only shows a new position up to a second late and cannot
-see a report that repeats the same position. For exact timing, have the reverse proxy in front of
-Audiobookshelf mirror the player's progress requests to port 8094 (nginx):
+The service listens on Audiobookshelf's own live socket (with the API key), so it hears each
+report the player makes as it lands, for that account only. Nothing needs setting up for this
+(`ABS_SOCKET=0` turns it off and falls back to polling once a second).
+
+The one thing the socket cannot show is the request a player makes when play is pressed, so
+without the tap the reader starts moving at the first report after play (up to 20 s). The tap is
+optional and closes that gap: have the reverse proxy in front of Audiobookshelf mirror the
+player's progress requests to port 8094 (nginx):
 
 ```nginx
 location ~ ^/api/(session/|me/progress) {
@@ -83,7 +88,7 @@ location = /_bookfollow_tap {
 }
 ```
 
-Without the tap the service falls back to polling. The tap matches on the library item only, so
+The tap matches on the library item only, so
 on a server shared by several listeners another account playing the same book would drive the reader.
 
 ### Limits

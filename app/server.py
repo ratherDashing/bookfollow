@@ -627,18 +627,17 @@ def tap_report(method, uri, data, now, hdr=None):
             # pause, a look at the progress, then the same position again: the app going to the
             # background, not play being pressed
         if last and last[2] == "sync" and now - last[0] < 2.0 and last[1] - 5.0 <= cur <= last[1]:
-            return                               # the rounded-down twin of a background sync
+            return                               # the rounded-down twin: keep the exact position
         on_tick = abs(cur / 5.0 - round(cur / 5.0)) < 0.004
         early = last is not None and now - last[0] < every - 1.0
         kind = "timed" if (on_tick and not early) else "pause"
-        if now - seen.get("play", 0) < 1.5:
-            # Reports straight after the app looked at the progress are its sync on going to the
-            # background or coming back, not a pause. If the position is where it was paused it
-            # is still paused; if it has moved, it is playing and this is exactly where.
-            paused = [c.tracker.paused_pos for c in CLIENTS
-                      if c.book and c.book.abs_id == item and c.tracker.paused_pos is not None]
-            kind = "pause" if (paused and abs(cur - paused[0]) < 0.5) else "sync"
-        seen["report"] = (now, cur, kind)
+        burst = now - seen.get("play", 0) < 1.5
+        if burst:
+            # Straight after the app looked at the progress: its pause as sent in some cases
+            # (check, exact position, session, then the position rounded down to 5 s). Seen twice
+            # with the next play starting from the exact position, so: paused, exactly here.
+            kind = "pause"
+        seen["report"] = (now, cur, "sync" if burst else kind)
     else:
         return
     when = now
@@ -659,8 +658,6 @@ def tap_report(method, uri, data, now, hdr=None):
             changed = tr.play(now)
         elif kind == "pause":
             changed = tr.pause(cur, now)
-        elif kind == "sync":
-            changed = tr.playing_at(cur, now)
         else:
             tr.whole = False                     # these positions are exact, not cut to the second
             if not tr.rate_known and not tr.explicit:

@@ -1,0 +1,6 @@
+.env
+state/
+state-test/
+.git/
+tests/
+assets/

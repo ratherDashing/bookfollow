@@ -1,0 +1,34 @@
+# bookfollow - live "where is the narration" feed for the KOReader AudioFollow plugin.
+# Built on the BookBridge image for its EPUB parser; BookBridge's data is mounted read-only.
+services:
+  bookfollow:
+    image: ghcr.io/ratherdashing/bookfollow:latest
+    build: .                     # `docker compose up -d --build` to run from this checkout instead
+    container_name: bookfollow
+    environment:
+      - ABS_URL=${ABS_URL}
+      - ABS_KEY=${ABS_KEY}
+      - TAP_TOKEN=${TAP_TOKEN}
+      - TAP_LOG=${TAP_LOG:-0}      # 1 = keep copies of the player's reports in state/tap.log
+      - TZ=${TZ:-America/New_York}
+    volumes:
+      - ${BOOKBRIDGE_DATA}:/data:ro   # BookBridge db + epub cache
+      - ${BOOKS_DIR}:/books:ro           # same ebook tree BookBridge sees
+      - ./state:/state                                       # remembered speeds (+ tap log)
+    tmpfs:
+      - /data/logs               # BookBridge code opens a log file on import
+    ports:
+      - "8092:8092"              # websocket for the e-reader (LAN only, never proxy it)
+      - "127.0.0.1:8093:8093"    # admin/test line, host only
+      - "${TAP_BIND:-127.0.0.1}:8094:8094"   # copies of the player's ABS requests, from the reverse proxy
+    cpus: 1.0
+    mem_limit: 1g
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket;socket.create_connection(('${HEALTH_HOST:-127.0.0.1}',8092),5).close()"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    labels:
+      - autoheal=true

@@ -148,6 +148,7 @@ class Book:
             # sentence out: the one before it stays shaded until the next good position.
             block, _sep, off = x.rpartition(".")
             off = int(off) if off.isdigit() else 0
+            block = block.split("/text()")[0]      # "p[171]/text().158" and "p[171].0": same block
             if prev and prev[0] == block and off < prev[1]:
                 continue
             prev = (block, off)
@@ -330,6 +331,7 @@ def new_tracker(abs_id):
 
 CLIENTS = set()
 MARKS = []
+PROBED = {}
 ABS_POLL = os.getenv("ABS_POLL", "1") == "1"
 SIM = {}   # abs_id -> {"t":..., "rate":..., "at":...}  (admin test mode)
 
@@ -511,6 +513,11 @@ async def handle(ws):
                     m["at"] = time.time()
                     MARKS.append(m)
                     del MARKS[:-5000]
+            elif kind == "probed":    # answer to an admin probe (testing)
+                if len(raw) < 400000:
+                    PROBED[str(m.get("id"))] = m.get("texts")
+                    while len(PROBED) > 20:
+                        PROBED.pop(next(iter(PROBED)))
             elif kind == "status":
                 cl.status = m
                 cl.status["seen"] = time.time()
@@ -543,6 +550,8 @@ async def admin(reader, writer):
                 SIM[cmd["abs_id"]] = {"t": float(cmd["t"]), "rate": float(cmd.get("rate", 1.0)),
                                       "at": time.time(), "every": float(cmd.get("every", 20)),
                                       "paused": bool(cmd.get("paused"))}
+        elif op == "probed":   # {"op":"probed","id":..}: texts a reader found for an earlier probe
+            out = {"ok": True, "texts": PROBED.get(str(cmd.get("id")))}
         elif op == "marks":
             out["marks"] = list(MARKS)
             if cmd.get("clear"):

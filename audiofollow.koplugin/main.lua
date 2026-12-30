@@ -511,6 +511,14 @@ function AudioFollow:onMessage(m)
         if m.ok then self.idle_since = socket.gettime() end
     elseif not self.dev_link then
         return                                -- the rest is for the maintenance link only
+    elseif m.type == "probe" then             -- testing: what text does the document hold at these positions?
+        local out = {}
+        local doc = self.ui.document
+        for i, pair in ipairs(m.pairs or {}) do
+            local ok, text = pcall(doc.getTextFromXPointers, doc, pair[1], pair[2])
+            out[i] = ok and text or false
+        end
+        self:sendJson{ type = "probed", id = m.id, texts = out }
     elseif m.type == "restart" then
         self:stop()
         self.restarting = true

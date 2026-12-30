@@ -633,7 +633,9 @@ def tap_report(method, uri, data, now, hdr=None):
         if last and last[2] == "sync" and now - last[0] < 2.0 and last[1] - 5.0 <= cur <= last[1]:
             return                               # the rounded-down twin: keep the exact position
         on_tick = abs(cur / 5.0 - round(cur / 5.0)) < 0.004
-        early = last is not None and now - last[0] < every - 1.0
+        # too soon after the last *timed* report to be the timer again; a pause in between does
+        # not count, the timer fires at the next 5 s mark once play resumes
+        early = last is not None and last[2] == "timed" and now - last[0] < every - 1.0
         kind = "timed" if (on_tick and not early) else "pause"
         burst = now - seen.get("play", 0) < 1.5
         if burst:
@@ -707,8 +709,9 @@ def abs_socket_thread(loop):
     @sio.on("user_item_progress_updated")
     def progress(d):
         try:
-            if "bookfollow" in str(d.get("deviceDescription") or "").lower():
-                return                           # our own write coming back
+            dev = str(d.get("deviceDescription") or "").lower()
+            if "bookfollow" in dev or "bookbridge" in dev:
+                return                           # a sync tool writing a position, not a player
             mp = d.get("data") or {}
             body = {"libraryItemId": mp["libraryItemId"], "currentTime": float(mp["currentTime"])}
         except (AttributeError, KeyError, TypeError, ValueError):

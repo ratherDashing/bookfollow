@@ -46,6 +46,7 @@ class Tracker:
         self.paused_at = None            # when the player's own pause report came (None: not seen)
         self.explicit = False            # the player's play/pause signals are being used
         self.rewind_min, self.rewind_max = 0.0, 0.0   # player's auto-rewind on resume (listening seconds)
+        self.rewind_fresh_after = 1800.0             # pause longer than this: assume a fresh session, no rewind
         self.start_delay = 0.2           # play signal to first sound
         self.log = log or (lambda *a: None)
 
@@ -138,9 +139,12 @@ class Tracker:
         self.tentative_until = when + self.report_every + 7.0   # the first periodic report is due by then
         self.play_at = self.sched_at = when
         self.at = when + self.start_delay
-        if self.paused_at is not None and self.rewind_max > 0:
-            # Absorb steps back on resume: min..max seconds of listening, growing over an hour of pause
-            frac = min(max(when - self.paused_at, 0.0), 3600.0) / 3600.0
+        paused_for = when - self.paused_at if self.paused_at is not None else None
+        if paused_for is not None and self.rewind_max > 0 and paused_for < self.rewind_fresh_after:
+            # Absorb steps back on resume: min..max seconds of listening, growing over an hour of pause.
+            # After a long pause the app has usually been closed in the meantime and starts a new
+            # session, which plays from the saved spot with no step back (seen after a 65 min pause).
+            frac = min(max(paused_for, 0.0), 3600.0) / 3600.0
             back = self.rewind_min + (self.rewind_max - self.rewind_min) * frac
             if back > 0.5:
                 self.t = max(0.0, self.t - back * self.rate)

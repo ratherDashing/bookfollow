@@ -23,6 +23,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import websockets  # noqa: E402
 from src.services.alignment_service import AlignmentService  # noqa: E402
 from src.utils.ebook_utils import EbookParser  # noqa: E402
+try:
+    from src.utils.ebook_dom_map import block_break_offsets  # noqa: E402
+except Exception:               # a BookBridge without it: sentences by punctuation only
+    block_break_offsets = None
 
 logging.getLogger().setLevel(logging.WARNING)
 log = logging.getLogger("bookfollow")
@@ -36,7 +40,7 @@ if not log.handlers:
 DB = os.getenv("BB_DB", "/data/database.db")
 ABS_URL = os.getenv("ABS_URL", "http://localhost:13378").rstrip("/")
 ABS_KEY = os.getenv("ABS_KEY", "")
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 PORT = int(os.getenv("PORT", "8092"))
 ADMIN_PORT = int(os.getenv("ADMIN_PORT", "8093"))
 POLL_SECONDS = float(os.getenv("POLL_SECONDS", "1.0"))
@@ -44,10 +48,15 @@ WINDOW_BACK = 20.0      # seconds of narration before "now" sent to the device
 WINDOW_AHEAD = 300.0    # seconds after
 
 parser = EbookParser("/books", epub_cache_dir="/data/epub_cache")
-# A sentence ends at . ! ? … (with any closing quotes or brackets after it) followed by a space and
-# something that opens a sentence, or at a line break. A comma inside the quotes (“Easy, lad,” Coll
-# replied) is not an end, and neither are the cases split_sentences() filters out.
-SENT_RX = re.compile(r'([.!?…]+)((?:[”"’\')\]]|\s(?=[”’]))*)\s+(?=[“"‘\'(\[]*[A-Z0-9])|\n+')
+# Where sentences start. Two sources, so it does not hang on a list of special cases:
+#   * the book's own structure: every paragraph, heading or other block starts one (Book.__init__)
+#   * inside a paragraph: a space followed by something that opens a sentence (a capital or digit,
+#     after any opening quotes), when what comes before it closes one: . ! ? … with any closing
+#     quotes or brackets after them (spaced or not: .’ ”), or a closing double quote after
+#     anything but a comma (“Not the Garden—” He stopped.)
+# split_sentences() filters out titles, initials and speech tags.
+SENT_RX = re.compile(r'(?:([.!?…]+)((?:[”"’\')\]]|\s(?=[”’]))*)|(?<![,;:\s])([”"]))'
+                     r'\s+(?=[“"‘\'(\[]*[A-Z0-9])|\n+')
 ABBREV = {"mr", "mrs", "ms", "dr", "st", "prof", "capt", "sgt", "lt", "col", "gen", "cpl", "maj",
           "rev", "hon", "jr", "sr", "vs", "mt", "ft", "no", "vol", "ch", "pp", "etc", "messrs", "mme", "mlle"}
 SAID_RX = re.compile(r"(?:[A-Z][\w’'-]*\s+){1,3}(?:said|asked|replied|answered|called|cried|shouted|"
@@ -62,7 +71,10 @@ def split_sentences(text):
     starts = [0]
     for m in SENT_RX.finditer(text):
         punct, close = m.group(1), m.group(2)
-        if punct == ".":
+        if m.group(3):
+            if SAID_RX.match(text, m.end()):
+                continue        # “Not the Garden—” Rallick said.
+        elif punct == ".":
             w = WORD_BEFORE_RX.search(text, max(0, m.start() - 12), m.start())
             w = w.group(1) if w else ""
             # "Mr. Smith", "J. R. R. Tolkien"; "No." on its own is a sentence, "No. 4" is not
@@ -110,9 +122,22 @@ class Book:
         self.map_ts = [p["ts"] for p in self.map]
         self.map_ch = [p["char"] for p in self.map]
         path = parser.resolve_book_path(self.filename)
-        self.text, _ = parser.extract_text_and_map(path)
+        self.text, spine = parser.extract_text_and_map(path)
         # sentence starts (char offsets), then the narration time of each
-        starts = split_sentences(self.text)
+        starts = set(split_sentences(self.text))
+        blocks = 0
+        if block_break_offsets:
+            for entry in spine or []:
+                try:
+                    a, b = entry["start"], entry["end"]
+                    brk = block_break_offsets(entry["content"], self.text[a:b]) if b > a else None
+                except Exception:       # a chapter it cannot read: punctuation only for that one
+                    brk = None
+                for off in [0] + (brk or []):
+                    if 0 <= a + off < len(self.text):
+                        starts.add(a + off)
+                        blocks += 1
+        starts = sorted(starts)
         self.s_char = starts
         self.s_ts = [self.time_for_char(ch) for ch in starts]
         # keep times non-decreasing so bisect works
@@ -120,7 +145,7 @@ class Book:
             if self.s_ts[i] < self.s_ts[i - 1]:
                 self.s_ts[i] = self.s_ts[i - 1]
         self.xp = {}
-        log.info("loaded %s: %d map points, %d sentences", self.title, len(self.map), len(starts))
+        log.info("loaded %s: %d map points, %d sentences (%d paragraph starts)", self.title, len(self.map), len(starts), blocks)
 
     def time_for_char(self, ch):
         i = bisect.bisect_right(self.map_ch, ch) - 1

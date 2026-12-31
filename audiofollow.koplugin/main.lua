@@ -40,6 +40,17 @@ local AudioFollow = WidgetContainer:extend{
 
 local active   -- only one instance (file manager or reader) may hold the link
 
+-- first entry of the Tools menu, not on its second page
+for __, mod in ipairs({ "ui/elements/reader_menu_order", "ui/elements/filemanager_menu_order" }) do
+    local ok, order = pcall(require, mod)
+    if ok and type(order) == "table" and type(order.tools) == "table" then
+        for i = #order.tools, 1, -1 do
+            if order.tools[i] == "audiofollow" then table.remove(order.tools, i) end
+        end
+        table.insert(order.tools, 1, "audiofollow")
+    end
+end
+
 function AudioFollow:init()
     if active and active ~= self then pcall(active.onCloseWidget, active) end
     active = self

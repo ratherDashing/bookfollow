@@ -27,8 +27,8 @@ class Rig:
         self.stored = None           # (position, time): what a look at the server shows
         self.polled = None
 
-    def _report(self, cur, when=None):
-        kind = self.rp.report(cur, self.now)
+    def _report(self, cur, when=None, road="tap"):
+        kind = self.rp.report(cur, self.now, road)
         if kind:
             at = when if (kind == "timed" and when is not None) else self.now
             reports.apply(self.tr, kind, cur, self.now, at, self.rp.every)
@@ -37,7 +37,7 @@ class Rig:
         # the server's look at the stored progress (server.py Client.look, socket connected)
         if "poll" in self.roads and self.tr.moving and self.stored and self.stored[1] != self.polled:
             self.polled = self.stored[1]
-            self._report(self.stored[0])
+            self._report(self.stored[0], road="poll")
 
     def wait(self, seconds):
         end = self.now + seconds
@@ -61,7 +61,7 @@ class Rig:
             self._report(cur)        # PATCH and session POST: the same thing twice
         if "socket" in self.roads and socket:
             self.wait(socket_delay)
-            self._report(cur)
+            self._report(cur, road="socket")
 
     def check(self, what, playing=None, near=None, tol=1.5):
         if playing is not None and self.tr.playing(self.now) != playing:
@@ -144,6 +144,28 @@ for roads in ALL:
         r.send(pos)
     r.wait(10)
     r.check("after a speed change to 1.5x", playing=True, near=pos + 15, tol=2.5)
+
+# --- half of a timed report sent 6 s late, carrying the next 5 s mark (19:56:45): still playing
+for roads in ALL:
+    r = Rig(roads, start=2500.0, rate=1.25)
+    r.send(2500.0)
+    pos = 2500.0
+    for _ in range(3):
+        r.wait(24); pos += 30; r.send(pos)
+    r.wait(6.1)
+    r.stored = (pos + 5.0, r.now)                # the late half, alone
+    if "tap" in roads:
+        r.rp.came_from(r.addr); r._report(pos + 5.0)
+    r.wait(8)
+    r.check("late half of a timed report", playing=True, near=pos + 14.1 * 1.25, tol=2.5)
+
+# --- with the tap: a real pause on a 5 s mark soon after a timed report (both halves arrive)
+r = Rig(("tap",), start=2700.0)
+r.send(2700.0)
+pos = play_through(r, 2700.0, 2, 20)
+r.wait(5); r.send(pos + 5.0)
+r.wait(3)
+r.check("pause on a 5 s mark (tap)", playing=False, near=pos + 5)
 
 # --- with the tap: play after a long pause is seen at once, and starts from the paused spot
 r = Rig(("tap",), start=6000.0)

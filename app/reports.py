@@ -30,6 +30,7 @@ class Reports:
         self.last = None          # (time, position, kind) of the last report passed on
         self.play_at = -1e9       # last time the app looked up this book's progress
         self.every = WIFI         # the app's report interval
+        self.maybe = None         # (time, position) of a report that may be a pause; see report()
         self.net = None           # "lan" / "wan": where the last request came from, when known
 
     def came_from(self, addr):
@@ -53,8 +54,9 @@ class Reports:
         """A pause learned some other way; the next timed report is judged from here."""
         self.last = (now, cur, "pause")
 
-    def report(self, cur, now):
-        """A position report. Returns "timed", "pause", or None for a copy of one already seen."""
+    def report(self, cur, now, road=None):
+        """A position report. Returns "timed", "pause", or None for a copy of one already seen.
+        road: how it reached us ("tap", "socket", "poll"), when that is known."""
         last = self.last
         tick = on_tick(cur)
         early = False
@@ -77,6 +79,19 @@ class Reports:
                 # too soon after the last timed report to be the timer again. A pause in between
                 # does not count: the timer fires at the next 5 s mark once play resumes.
                 early = dt < self.every - 1.0
+        if tick and early and last[2] == "timed" and 0.0 < cur - last[1] <= 3.6 * dt + 5.0:
+            # On a 5 s mark, moved on as if still playing, but too soon for the timer. Either a
+            # pause that happens to sit on a mark, or half of the timed report sent late with
+            # the mark the audio has reached since (seen 6 s late). A pause comes as two
+            # requests with the same position within a second; the late half comes alone. So
+            # believe it only when its twin arrives by the same road (only the tap sees both).
+            if self.maybe and self.maybe[2] == road and abs(cur - self.maybe[1]) < 0.5 \
+                    and now - self.maybe[0] < 2.0:
+                self.maybe = None
+            else:
+                if not (self.maybe and abs(cur - self.maybe[1]) < 0.5 and now - self.maybe[0] < 2.0):
+                    self.maybe = (now, cur, road)
+                return None
         kind = "timed" if (tick and not early) else "pause"
         if now - self.play_at < 1.5:
             # Straight after the app looked at the progress: its pause as sent in some cases

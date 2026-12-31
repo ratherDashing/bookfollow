@@ -36,7 +36,7 @@ if not log.handlers:
 DB = os.getenv("BB_DB", "/data/database.db")
 ABS_URL = os.getenv("ABS_URL", "http://localhost:13378").rstrip("/")
 ABS_KEY = os.getenv("ABS_KEY", "")
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 PORT = int(os.getenv("PORT", "8092"))
 ADMIN_PORT = int(os.getenv("ADMIN_PORT", "8093"))
 POLL_SECONDS = float(os.getenv("POLL_SECONDS", "1.0"))
@@ -368,7 +368,7 @@ class Client:
             # socket does not announce pauses, so this look is how a pause is noticed.
             if upd != self.polled:
                 self.polled = upd
-                player_report(item, cur, now, when=upd)
+                player_report(item, cur, now, when=upd, road="poll")
             return None, None
         if not tr.moving and tr.paused_pos is not None and 0 <= tr.paused_pos - cur < 5.0:
             return None, None    # the app's rounded-down copy of a pause we know exactly
@@ -534,10 +534,10 @@ def deliver(item, kind, cur, now, when, from_tap=False):
                 c.dirty = True
 
 
-def player_report(item, cur, now, when=None, from_tap=False):
+def player_report(item, cur, now, when=None, from_tap=False, road=None):
     """A position the player sent, by whichever road it reached us (tap, live socket, a look
     at the stored progress). The same report often comes by two of them."""
-    kind = REPORTS.setdefault(item, reports.Reports()).report(cur, now)
+    kind = REPORTS.setdefault(item, reports.Reports()).report(cur, now, "tap" if from_tap else road)
     if kind is None:
         return
     LAST_HEARD[item] = (now, cur)
@@ -619,7 +619,7 @@ def socket_event(d, now):
         SYNC_WROTE[item] = (now, cur)            # a sync tool writing a position, not a player
         remember_heard()
         return
-    player_report(item, cur, now)
+    player_report(item, cur, now, road="socket")
 
 
 def abs_socket_thread(loop):

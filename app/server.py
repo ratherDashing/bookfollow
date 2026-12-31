@@ -36,7 +36,7 @@ if not log.handlers:
 DB = os.getenv("BB_DB", "/data/database.db")
 ABS_URL = os.getenv("ABS_URL", "http://localhost:13378").rstrip("/")
 ABS_KEY = os.getenv("ABS_KEY", "")
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 PORT = int(os.getenv("PORT", "8092"))
 ADMIN_PORT = int(os.getenv("ADMIN_PORT", "8093"))
 POLL_SECONDS = float(os.getenv("POLL_SECONDS", "1.0"))
@@ -44,7 +44,36 @@ WINDOW_BACK = 20.0      # seconds of narration before "now" sent to the device
 WINDOW_AHEAD = 300.0    # seconds after
 
 parser = EbookParser("/books", epub_cache_dir="/data/epub_cache")
-SENT_RX = re.compile(r'(?<=[.!?…”"’\'])\s+(?=[“"‘\'A-Z0-9])|\n+')
+# A sentence ends at . ! ? … (with any closing quotes or brackets after it) followed by a space and
+# something that opens a sentence, or at a line break. A comma inside the quotes (“Easy, lad,” Coll
+# replied) is not an end, and neither are the cases split_sentences() filters out.
+SENT_RX = re.compile(r'([.!?…]+)([”"’\')\]]*)\s+(?=[“"‘\'(\[]*[A-Z0-9])|\n+')
+ABBREV = {"mr", "mrs", "ms", "dr", "st", "prof", "capt", "sgt", "lt", "col", "gen", "cpl", "maj",
+          "rev", "hon", "jr", "sr", "vs", "mt", "ft", "no", "vol", "ch", "pp", "etc", "messrs", "mme", "mlle"}
+SAID_RX = re.compile(r"(?:[A-Z][\w’'-]*\s+){1,3}(?:said|asked|replied|answered|called|cried|shouted|"
+                     r"snapped|growled|muttered|whispered|demanded|hissed|laughed|murmured|added|"
+                     r"continued|began|exclaimed|yelled|grunted|sighed|roared|screamed|barked|"
+                     r"gasped|rumbled|drawled)\b")
+WORD_BEFORE_RX = re.compile(r"([A-Za-z]+)$")
+
+
+def split_sentences(text):
+    """Char offsets where sentences start."""
+    starts = [0]
+    for m in SENT_RX.finditer(text):
+        punct, close = m.group(1), m.group(2)
+        if punct == ".":
+            w = WORD_BEFORE_RX.search(text, max(0, m.start() - 12), m.start())
+            w = w.group(1) if w else ""
+            # "Mr. Smith", "J. R. R. Tolkien"; "No." on its own is a sentence, "No. 4" is not
+            if (len(w) == 1 and w.isupper() and w not in "IA") or \
+                    (w.lower() in ABBREV and (w.lower() != "no" or text[m.end():m.end() + 1].isdigit())):
+                continue
+        elif punct and close and punct[-1] in "!?" and SAID_RX.match(text, m.end()):
+            continue            # “Stop!” Paran said.
+        if m.end() > starts[-1] and m.end() < len(text):
+            starts.append(m.end())
+    return starts
 
 
 def _dec(v):
@@ -83,10 +112,7 @@ class Book:
         path = parser.resolve_book_path(self.filename)
         self.text, _ = parser.extract_text_and_map(path)
         # sentence starts (char offsets), then the narration time of each
-        starts = [0]
-        for m in SENT_RX.finditer(self.text):
-            if m.end() - starts[-1] >= 25:
-                starts.append(m.end())
+        starts = split_sentences(self.text)
         self.s_char = starts
         self.s_ts = [self.time_for_char(ch) for ch in starts]
         # keep times non-decreasing so bisect works

@@ -459,6 +459,15 @@ end
 
 function AudioFollow:setHighlight(p0, p1, page_changed)
     local old = self.hl_boxes or {}
+    -- p1 is where the next sentence starts; end the mark one character earlier (the space
+    -- before it), so the full stop is shaded and the space after it is not
+    if p0 and p1 then
+        local head, n = p1:match("^(.*)%.(%d+)$")
+        n = tonumber(n)
+        if head and n and n >= 1 and (head .. "." .. (n - 1)) ~= p0 then
+            p1 = head .. "." .. (n - 1)
+        end
+    end
     self.hl = p0 and { pos0 = p0, pos1 = p1 } or nil
     self.hl_boxes = self:boxesFor(self.hl)
     if page_changed then return end          -- the page turn repaints everything

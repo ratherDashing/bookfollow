@@ -36,7 +36,7 @@ if not log.handlers:
 DB = os.getenv("BB_DB", "/data/database.db")
 ABS_URL = os.getenv("ABS_URL", "http://localhost:13378").rstrip("/")
 ABS_KEY = os.getenv("ABS_KEY", "")
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 PORT = int(os.getenv("PORT", "8092"))
 ADMIN_PORT = int(os.getenv("ADMIN_PORT", "8093"))
 POLL_SECONDS = float(os.getenv("POLL_SECONDS", "1.0"))
@@ -47,7 +47,7 @@ parser = EbookParser("/books", epub_cache_dir="/data/epub_cache")
 # A sentence ends at . ! ? … (with any closing quotes or brackets after it) followed by a space and
 # something that opens a sentence, or at a line break. A comma inside the quotes (“Easy, lad,” Coll
 # replied) is not an end, and neither are the cases split_sentences() filters out.
-SENT_RX = re.compile(r'([.!?…]+)([”"’\')\]]*)\s+(?=[“"‘\'(\[]*[A-Z0-9])|\n+')
+SENT_RX = re.compile(r'([.!?…]+)((?:[”"’\')\]]|\s(?=[”’]))*)\s+(?=[“"‘\'(\[]*[A-Z0-9])|\n+')
 ABBREV = {"mr", "mrs", "ms", "dr", "st", "prof", "capt", "sgt", "lt", "col", "gen", "cpl", "maj",
           "rev", "hon", "jr", "sr", "vs", "mt", "ft", "no", "vol", "ch", "pp", "etc", "messrs", "mme", "mlle"}
 SAID_RX = re.compile(r"(?:[A-Z][\w’'-]*\s+){1,3}(?:said|asked|replied|answered|called|cried|shouted|"

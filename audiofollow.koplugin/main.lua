@@ -8,7 +8,6 @@ over a websocket, the current audio time, speed and a list of
 this plugin runs its own clock and turns the page when the narration moves on.
 ]]
 local Blitbuffer = require("ffi/blitbuffer")
-local ConfirmBox = require("ui/widget/confirmbox")
 local DataStorage = require("datastorage")
 local Device = require("device")
 local Event = require("ui/event")
@@ -17,7 +16,6 @@ local InfoMessage = require("ui/widget/infomessage")
 local InputDialog = require("ui/widget/inputdialog")
 local NetworkMgr = require("ui/network/manager")
 local Notification = require("ui/widget/notification")
-local PluginShare = require("pluginshare")
 local Size = require("ui/size")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
@@ -27,11 +25,13 @@ local rapidjson = require("rapidjson")
 local socket = require("socket")
 local _ = require("gettext")
 
-local WS = require("wsclient")
+local WS = require("audiofollow_ws")
 
 local DEFAULT_SERVER = ""       -- set under Follow audiobook > Server, e.g. 192.168.1.10:8092
-local TICK = 0.25           -- seconds between clock checks while following
+local TICK = 1.0            -- longest sleep between checks while following
 local IDLE_STOP = 15 * 60   -- stop following after this long with nothing playing
+local LINK_SILENCE = 50     -- the server pings every 20 s; this long without a byte = dead link
+local HAND_TURN_HOLD = 20   -- after the reader turns a page by hand, leave the page alone this long
 
 local AudioFollow = WidgetContainer:extend{
     name = "audiofollow",
@@ -39,17 +39,6 @@ local AudioFollow = WidgetContainer:extend{
 }
 
 local active   -- only one instance (file manager or reader) may hold the link
-
--- first entry of the Tools menu, not somewhere down the list
-for __, mod in ipairs({ "ui/elements/reader_menu_order", "ui/elements/filemanager_menu_order" }) do
-    local ok, order = pcall(require, mod)
-    if ok and type(order) == "table" and type(order.tools) == "table" then
-        for i = #order.tools, 1, -1 do
-            if order.tools[i] == "audiofollow" then table.remove(order.tools, i) end
-        end
-        table.insert(order.tools, 1, "audiofollow")
-    end
-end
 
 function AudioFollow:init()
     if active and active ~= self then pcall(active.onCloseWidget, active) end
@@ -77,12 +66,12 @@ function AudioFollow:init()
         self.ui.menu:registerToMainMenu(self)
     end
     if self.dev_link then
-        -- maintenance link: lets the server restart KOReader / read status
+        -- maintenance link: lets the server's admin line start following or restart KOReader
         UIManager:scheduleIn(5, function() self:ensureLink(true) end)
     end
 end
 
--- ---------------------------------------------------------------- long-press: move the audio here
+-- ---------------------------------------------------------------- where is this sentence in the audio
 
 function AudioFollow:onReaderReady()
     if not (self.ui and self.ui.rolling) then return end
@@ -119,71 +108,60 @@ function AudioFollow:textFrom(pos0, pos1, fallback)
     return text, frac
 end
 
--- ask the server to move the audiobook to the sentence at this position
-function AudioFollow:jumpAudio(pos0, pos1, fallback)
-    if not (self.ui.document and self.ui.rolling) then return end
+-- ask the server where the sentence at this position is in the audiobook; the answer is shown
+-- when it comes (onMessage, "seek"). Nothing is changed anywhere.
+function AudioFollow:askAudioTime(pos0, pos1, fallback)
+    if not (self.following and self.ws and self.ws.ready and self.ui.rolling) then return false end
     local text, frac = self:textFrom(pos0, pos1, fallback)
     if not text then
         UIManager:show(InfoMessage:new{ text = _("Could not read the text at that spot."), timeout = 3 })
-        return
+        return false
     end
-    if not self.following then
-        self:start()                 -- connects and tells the server which book this is
-        if not self.following then return end
-    end
-    local msg = { type = "seek", text = text, frac = frac }
-    if self.ws and self.ws.ready then
-        self:sendJson(msg)
-    else
-        self.pending_seek = msg          -- sent as soon as the connection is up
-    end
+    self:sendJson{ type = "seek", text = text, frac = frac }
+    return true
 end
 
 function AudioFollow:onHoldJump(ges)
-    if not (self.following and self.ws and self.ui.rolling
-            and G_reader_settings:nilOrTrue("audiofollow_hold_jump")) then
+    if not (self.following and self.ws and self.ws.ready and self.ui.rolling
+            and G_reader_settings:isTrue("audiofollow_hold_time")) then
         return false       -- not ours: the normal long-press (highlight, dictionary) goes ahead
     end
     local doc = self.ui.document
     local pos = self.ui.view:screenToPageTransform(ges.pos)
     local ok, w = pcall(doc.getWordFromPosition, doc, pos)
     if not ok or type(w) ~= "table" or type(w.pos0) ~= "string" then return false end
-    local text = self:textFrom(w.pos0, w.pos1, w.word)
-    if not text then return false end
-    self:jumpAudio(w.pos0, w.pos1, w.word)     -- only asks; nothing is changed
-    return true
+    return self:askAudioTime(w.pos0, w.pos1, w.word)
 end
 
--- "Audiobook time here" in the dictionary popup (first button) and in the selection menu
+-- "Audiobook time here" in the dictionary popup and in the selection menu, while following
 function AudioFollow:addJumpButtons()
     local label = _("Audiobook time here")
     local dict = self.ui.dictionary
     if dict and dict.addToDictButtons then
         dict:addToDictButtons({
-            id = "audiofollow_move",
+            id = "audiofollow_time",
             text = label,
-            font_bold = true,
-            insert_first = true,
-            show_func = function() return self.ui.rolling ~= nil end,
+            show_func = function() return self.following and self.ui.rolling ~= nil end,
             callback = function(popup)
                 local sel = self.ui.highlight and self.ui.highlight.selected_text
                 local pos0, pos1 = sel and sel.pos0, sel and sel.pos1
                 local word = popup and popup.word
                 if popup and popup.onClose then popup:onClose() end
-                self:jumpAudio(pos0, pos1, word)
+                self:askAudioTime(pos0, pos1, word)
             end,
         })
     end
     local hl = self.ui.highlight
     if hl and hl.addToHighlightDialog then
-        hl:addToHighlightDialog("00_audiofollow_move", function(this)
+        hl:addToHighlightDialog("00_audiofollow_time", function(this)
             return {
                 text = label,
+                show_in_highlight_dialog_func = function() return self.following end,
                 callback = function()
                     local sel = this.selected_text
                     local pos0, pos1, txt = sel and sel.pos0, sel and sel.pos1, sel and sel.text
                     this:onClose()
-                    self:jumpAudio(pos0, pos1, txt)
+                    self:askAudioTime(pos0, pos1, txt)
                 end,
             }
         end)
@@ -228,9 +206,9 @@ function AudioFollow:addToMainMenu(menu_items)
                 end,
             },
             {
-                text = _("Long-press a word to see its audiobook time"),
-                checked_func = function() return G_reader_settings:nilOrTrue("audiofollow_hold_jump") end,
-                callback = function() G_reader_settings:flipNilOrTrue("audiofollow_hold_jump") end,
+                text = _("While following, long-press a word to see its audiobook time"),
+                checked_func = function() return G_reader_settings:isTrue("audiofollow_hold_time") end,
+                callback = function() G_reader_settings:flipNilOrFalse("audiofollow_hold_time") end,
             },
             {
                 text_func = function() return _("Server: ") .. self.server end,
@@ -317,10 +295,6 @@ function AudioFollow:onLinked()
     self.last_status = 0
     self:sendJson{ type = "hello", device = Device.model or "koreader",
                    doc = self.following and self:docDigest() or nil }
-    if self.pending_seek then
-        self:sendJson(self.pending_seek)
-        self.pending_seek = nil
-    end
 end
 
 function AudioFollow:dropLink()
@@ -335,6 +309,7 @@ function AudioFollow:start()
     self.following = true
     self.points, self.page_cache, self.split_cache = {}, {}, {}
     self.state, self.hl, self.hl_boxes, self.last_xp = nil, nil, nil, nil
+    self.hold_until, self.going_to, self.errors = nil, nil, 0
     if self.ui.view and not self.ui.view.view_modules.audiofollow then
         self.ui.view:registerViewModule("audiofollow", self)
     end
@@ -386,6 +361,7 @@ end
 
 function AudioFollow:goToPage(page)
     if page and page ~= self.ui.document:getCurrentPage() then
+        self.going_to = page
         self.ui:handleEvent(Event:new("GotoPage", page))
         self.turns = (self.turns or 0) + 1
         return true
@@ -413,25 +389,31 @@ function AudioFollow:splitFraction(i, page)
     return frac
 end
 
--- Show sentence i of self.points: be on its page and mark it.
-function AudioFollow:show(i, target)
+-- Show sentence i of self.points: be on its page and mark it. `target` is the audio time being
+-- shown. `stay`: the reader turned a page by hand a moment ago, so mark but do not move.
+-- Returns the audio time of a page turn still to come inside this sentence, if there is one.
+function AudioFollow:show(i, target, stay)
     local pts = self.points
     local p0 = pts[i][2]
     local p1 = pts[i + 1] and pts[i + 1][2]
     local paged = self.ui.rolling.view.view_mode == "page"
     local turned = false
+    local turn_at
     if paged then
         local page = self:pageFor(p0)
         if not page then return end
         local next_page = p1 and self:pageFor(p1)
-        if next_page and next_page > page and target then
+        if next_page and next_page > page then
             -- the sentence runs onto the next page: turn when the narration gets there
             local frac = self:splitFraction(i, page)
-            if frac < 0.98 and target >= pts[i][1] + frac * (pts[i + 1][1] - pts[i][1]) then
-                page = page + 1
+            if frac < 0.98 then
+                local at = pts[i][1] + frac * (pts[i + 1][1] - pts[i][1])
+                if target >= at then page = page + 1 else turn_at = at end
             end
         end
-        turned = self:goToPage(page)
+        if not stay then turned = self:goToPage(page) end
+    elseif stay then
+        turned = false
     elseif p0 ~= self.last_xp then
         local ok, top = pcall(self.ui.document.getPosFromXPointer, self.ui.document, p0)
         local cur = self.ui.document:getCurrentPos()
@@ -443,15 +425,19 @@ function AudioFollow:show(i, target)
         end
     end
     if p0 ~= self.last_xp or turned then
-        local new_sentence = p0 ~= self.last_xp
         self.last_xp = p0
         self:setHighlight(p0, p1, turned)
-        if self.dev_link then   -- timing record for the test harness
-            self:sendJson{ type = "mark", ts = pts[i][1], ts1 = pts[i + 1] and pts[i + 1][1] or nil,
-                           est = target, turned = turned or false, sentence = new_sentence,
-                           page = paged and self.ui.document:getCurrentPage() or nil }
-        end
     end
+    return turn_at
+end
+
+-- A page change we did not make: the reader turned it by hand. Leave the page where they put it
+-- for a while (the sentence is still marked when it is on screen), then catch up.
+function AudioFollow:onPageUpdate(page)
+    if not (self.following and self.state) then return end
+    if page == self.going_to then return end
+    self.going_to = nil
+    self.hold_until = socket.gettime() + HAND_TURN_HOLD
 end
 
 function AudioFollow:boxesFor(hl)
@@ -494,47 +480,82 @@ function AudioFollow:paintTo(bb, x, y)
     end
 end
 
+-- points as sent by the server: a list of {audio time, text position}; anything else is dropped
+local function cleanPoints(list)
+    local out = {}
+    if type(list) ~= "table" then return out end
+    for __, p in ipairs(list) do
+        if type(p) == "table" and type(p[1]) == "number" and type(p[2]) == "string" then
+            out[#out + 1] = p
+        end
+    end
+    return out
+end
+
 function AudioFollow:onMessage(m)
     if m.type == "book" then
         if not m.ok then
             self:stop()
-            UIManager:show(InfoMessage:new{ text = m.error or _("This book cannot be followed."), timeout = 5 })
+            UIManager:show(InfoMessage:new{ text = tostring(m.error or _("This book cannot be followed.")), timeout = 5 })
         end
     elseif m.type == "pos" then
-        if m.points then self.points = m.points; self.split_cache = {}; self.last_xp = nil end
+        if type(m.t) ~= "number" then return end
+        if m.points then self.points = cleanPoints(m.points); self.split_cache = {}; self.last_xp = nil end
         local first = self.state == nil
-        self.state = { t = m.t, age = m.age or 0, rate = m.rate or 1, playing = m.playing, recv = socket.gettime() }
-        if m.playing then self.idle_since = nil elseif not self.idle_since then self.idle_since = socket.gettime() end
-        if first or not m.playing then self.force = true end   -- jump to where the audio is
+        local playing = m.playing == true
+        self.state = { t = m.t, age = tonumber(m.age) or 0, rate = tonumber(m.rate) or 1,
+                       playing = playing, recv = socket.gettime() }
+        if playing then self.idle_since = nil elseif not self.idle_since then self.idle_since = socket.gettime() end
+        if first or not playing then self.force = true end   -- jump to where the audio is
     elseif m.type == "seek" then
-        UIManager:show(InfoMessage:new{ text = tostring(m.msg or ""), timeout = m.timeout or (m.ok and 3 or 5) })
+        UIManager:show(InfoMessage:new{ text = tostring(m.msg or ""), timeout = tonumber(m.timeout) or (m.ok and 3 or 5) })
         if m.ok then self.idle_since = socket.gettime() end
     elseif not self.dev_link then
         return                                -- the rest is for the maintenance link only
-    elseif m.type == "probe" then             -- testing: what text does the document hold at these positions?
-        local out = {}
-        local doc = self.ui.document
-        for i, pair in ipairs(m.pairs or {}) do
-            local ok, text = pcall(doc.getTextFromXPointers, doc, pair[1], pair[2])
-            out[i] = ok and text or false
-        end
-        self:sendJson{ type = "probed", id = m.id, texts = out }
     elseif m.type == "restart" then
         self:stop()
         self.restarting = true
         self:dropLink()
         UIManager:restartKOReader()
-    elseif m.type == "follow" then            -- maintenance link: same as ticking the menu item
+    elseif m.type == "follow" then            -- same as ticking the menu item
         if not self.following then self:start() end
     elseif m.type == "unfollow" then
         if self.following then self:stop() end
-    elseif m.type == "notify" then
-        Notification:notify(tostring(m.text))
     end
 end
 
+-- The audio has stopped as far as we can tell (link lost): hold the estimate where it is.
+function AudioFollow:freeze(now)
+    local st = self.state
+    if st and st.playing then
+        st.t, st.age, st.recv, st.playing = self:estimate(now), 0, now, false
+        self.idle_since = self.idle_since or now
+    end
+end
+
+-- One timer chain drives everything. An error in here must never reach KOReader's scheduler
+-- (it would take the whole reader down), so the work is done under pcall.
 function AudioFollow:tick()
     if self.restarting or self.dead then return end
+    local ok, err = pcall(self.work, self)
+    if ok then
+        self.errors = 0
+        return
+    end
+    logger.warn("AudioFollow: tick error:", err)
+    self.errors = (self.errors or 0) + 1
+    UIManager:unschedule(self.tick_fn)
+    if self.errors >= 5 then
+        self.following = false
+        self.state, self.hl, self.hl_boxes = nil, nil, nil
+        pcall(self.dropLink, self)
+        Notification:notify(_("Follow audiobook stopped after an error."))
+        return
+    end
+    UIManager:scheduleIn(2, self.tick_fn)
+end
+
+function AudioFollow:work()
     if self.ws and not self.ws.ready and not self.ws.closed then
         local ok, err = self.ws:step()
         if ok then
@@ -562,10 +583,15 @@ function AudioFollow:tick()
     end
     if self.restarting then return end
     local now = socket.gettime()
+    if self.ws and self.ws.ready and not self.ws.closed and now - (self.ws.last_rx or now) > LINK_SILENCE then
+        logger.warn("AudioFollow: nothing from the server for a while; reconnecting")
+        self.ws.closed = true                 -- Wi-Fi dropped without a goodbye
+    end
     if self.ws and self.ws.closed then
         self.ws:close()
         self.ws = nil
         self.retry_at = self.retry_at or (now + 5)
+        self:freeze(now)
     end
     if not self.ws then
         if not (self.following or self.dev_link) then return end
@@ -584,21 +610,24 @@ function AudioFollow:tick()
     end
     self.retry_at = nil
 
+    local st = self.state
     local next_in
-    if self.following and self.state and self.ui.document then
-        local est = self:estimate(now)
-        if self.state.playing or self.force then
-            local target = est + (self.state.playing and self.lead or 0)
+    if self.following and st and self.ui.document then
+        if st.playing or self.force then
+            local target = self:estimate(now) + (st.playing and self.lead or 0)
             local pts, idx = self.points, nil
             for i = 1, #pts do
                 if pts[i][1] <= target then idx = i else break end
             end
-            if idx then self:show(idx, self.state.playing and target or nil) end
+            if self.hold_until and now >= self.hold_until then self.hold_until = nil end
+            local turn_at = idx and self:show(idx, target, self.hold_until ~= nil)
             self.force = false
-            -- wake up exactly when the next sentence starts instead of on the next half second
+            -- sleep until the next sentence starts, or the page turn inside this one
             local nxt = pts[(idx or 0) + 1]
-            if self.state.playing and nxt and self.state.rate > 0 then
-                next_in = (nxt[1] - target) / self.state.rate
+            local due = nxt and nxt[1]
+            if turn_at and (not due or turn_at < due) then due = turn_at end
+            if st.playing and due and st.rate > 0 then
+                next_in = (due - target) / st.rate
             end
         end
         if self.idle_since and now - self.idle_since > IDLE_STOP then
@@ -606,21 +635,23 @@ function AudioFollow:tick()
             if not self.dev_link then return end
         end
     end
-    if self.following and self.state and self.state.playing and now - (self.last_poke or 0) >= 60 then
+    if self.following and st and st.playing and now - (self.last_poke or 0) >= 60 then
         -- count as activity, the way a page turn would, so the device does not go to sleep mid-chapter
         self.last_poke = now
         UIManager.event_hook:execute("InputEvent")
     end
-    if now - (self.last_status or 0) >= 5 then
+    if self.dev_link and now - (self.last_status or 0) >= 5 then
         self.last_status = now
+        local doc = self.ui.document
         self:sendJson{ type = "status", following = self.following,
-                       page = self.ui.document and self.ui.document.getCurrentPage and self.ui.document:getCurrentPage() or nil,
-                       pages = self.ui.document and self.ui.document.getPageCount and self.ui.document:getPageCount() or nil,
+                       page = doc and doc.getCurrentPage and doc:getCurrentPage() or nil,
+                       pages = doc and doc.getPageCount and doc:getPageCount() or nil,
                        est = self:estimate(now), turns = self.turns or 0, points = #self.points,
                        xp = self.last_xp }
     end
     UIManager:unschedule(self.tick_fn)     -- one chain only
-    local idle = not self.following and 3 or TICK    -- maintenance link alone: no need to hurry
+    -- the link is read on this timer too, so a pause or a play shows within TICK seconds
+    local idle = not self.following and 3 or TICK
     UIManager:scheduleIn(math.max(0.02, math.min(idle, next_in or idle)), self.tick_fn)
 end
 

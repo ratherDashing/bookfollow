@@ -3,13 +3,19 @@
 services:
   bookfollow:
     image: ghcr.io/ratherdashing/bookfollow:latest
-    build: .                     # `docker compose up -d --build` to run from this checkout instead
+    build:                       # `docker compose up -d --build` to run from this checkout instead
+      context: .
+      args:
+        BOOKBRIDGE: ${BOOKBRIDGE_VERSION:-7.19.0}
     container_name: bookfollow
     environment:
       - ABS_URL=${ABS_URL}
       - ABS_KEY=${ABS_KEY}
-      - TAP_TOKEN=${TAP_TOKEN}
-      - TAP_LOG=${TAP_LOG:-0}      # 1 = keep copies of the player's reports in state/tap.log
+      - ABS_SOCKET=${ABS_SOCKET:-1}  # 0 = do not use Audiobookshelf's live socket, only look once a second
+      - TAP_TOKEN=${TAP_TOKEN:-}     # set = listen on 8094 for the reverse proxy's copies (README, "The tap")
+      - TAP_LOG=${TAP_LOG:-0}        # 1 = keep copies of the player's reports in state/tap.log
+      - REWIND_MIN=${REWIND_MIN:-1}  # the player app's auto-rewind on resume, seconds (Absorb's defaults)
+      - REWIND_MAX=${REWIND_MAX:-30}
       - TZ=${TZ:-America/New_York}
     volumes:
       - ${BOOKBRIDGE_DATA}:/data:ro   # BookBridge db + epub cache

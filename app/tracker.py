@@ -1,8 +1,10 @@
 """Turns a player's occasional position reports into a continuous estimate.
 
-A phone app tells Audiobookshelf where it is every 20-25 s while playing, in whole seconds,
-and once more the moment it is paused. Nothing says "playing" or "paused" outright, so this
-infers it:
+A phone app tells Audiobookshelf where it is now and then while playing (Absorb: every 20 s on
+Wi-Fi, 60 s on mobile data) and when it is paused. Nothing says "playing" or "paused" outright.
+
+When the reports have already been sorted by app/reports.py (Absorb's habits), the caller uses
+play(), pause() and feed(timed=True). Otherwise feed() infers the state itself:
 
   * a report on schedule, at the expected position      -> still playing; refine speed/position
   * a report early (off schedule), at the expected spot -> the user paused right now
@@ -166,29 +168,6 @@ class Tracker:
         self.log("pause report at %.1f" % cur)
         return True
 
-    def jump(self, cur, when):
-        """The position was moved from our side while paused (the reader asked for it)."""
-        self.moving, self.run, self.tentative_until = False, [], None
-        self.raw = (when, cur)
-        self.t, self.at = cur, when
-        self.paused_pos = cur
-        if self.paused_at is None:
-            self.paused_at = when
-        self.log("jumped to %.1f" % cur)
-        return True
-
-    def session_rate(self, audio, wall):
-        """Speed over a whole listening session (audio seconds played / wall seconds)."""
-        if wall < 12 or audio <= 0:
-            return False
-        lo, hi = audio / wall, (audio + 1.0) / wall      # whole-second positions: a range
-        r = snap((lo + hi) / 2)
-        if not (RATE_MIN <= r <= RATE_MAX):
-            return False
-        self.log("speed from session: %.3f (was %.3f)" % (r, self.rate))
-        self.rate, self.rate_known = r, True
-        return True
-
     def feed(self, cur, when, timed=False):
         """A live report. timed=True: known to be the player's periodic report (still playing).
         Returns True when the estimate changed."""
@@ -228,9 +207,10 @@ class Tracker:
                     self.after_skip = True
                     note = "skip"
                 elif da > 0 and RATE_MIN <= da / dw <= RATE_MAX:
-                    if self.explicit and self.rate_known:
+                    if self.explicit and (self.rate_known or da <= expected + tol):
                         # where it started from is the uncertain part (rewind, start-up), not the
-                        # speed; a real speed change shows in the next report
+                        # speed: the step back can only make it look slower. A real speed change
+                        # shows in the next report.
                         self.after_skip = abs(da - expected) > tol
                     elif not self.rate_known or abs(da - expected) > tol:
                         self.rate, self.rate_known = snap(da / dw), True
@@ -249,6 +229,8 @@ class Tracker:
                     gap = alt
                 if timed or self.on_schedule(gap):
                     self.run = (self.run + [(when, cur)])[-10:]
+                    if gap < 35.0 and self.report_every > 20.0:
+                        self.report_every, self.gaps = 20.0, []     # back to the short interval
                     self.gaps = (self.gaps + [gap])[-8:]
                     self.sched_at, self.sched_alt = when, None
                     self.after_skip = False
@@ -288,6 +270,11 @@ class Tracker:
             elif da > 0 and (da / max(dw, 0.001)) <= RATE_MAX:
                 # it moved on while we thought it paused: playing, since da/rate seconds ago
                 self.moving = True
+                if 45.0 <= dw <= 75.0 and abs(da - self.rate * dw) <= max(2.0, 0.07 * self.rate * dw) \
+                        and self.report_every < 60.0:
+                    # it played straight through a gap we took for a pause: the app is on its
+                    # long interval (mobile data)
+                    self.report_every, self.gaps = 60.0, []
                 self.tentative_until = when + self.max_gap() + 2.5
                 self.play_at = None
                 self.sched_at = when

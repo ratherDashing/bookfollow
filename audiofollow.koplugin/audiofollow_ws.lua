@@ -72,6 +72,7 @@ function WS:step()
     self.head = nil
     self.s:setoption("tcp-nodelay", true)
     self.ready = true
+    self.last_rx = socket.gettime()
     return true
 end
 
@@ -114,7 +115,10 @@ function WS:poll()
     while true do
         local data, err, partial = self.s:receive(65536)
         local chunk = data or partial
-        if chunk and #chunk > 0 then self.buf = self.buf .. chunk end
+        if chunk and #chunk > 0 then
+            self.buf = self.buf .. chunk
+            self.last_rx = socket.gettime()      -- the server pings every 20 s, so silence means a dead link
+        end
         if err == "closed" then self.closed = true break end
         if not data then break end
     end

@@ -1,12 +1,13 @@
-# A second copy of the service for the test harness: no Audiobookshelf polling, fed only by
-# tests/harness.py through the tap port. Ports are host-only.
+# A second copy of the service for trying the plugin without a phone: it does not talk to
+# Audiobookshelf at all, playback is faked through the admin line (see README, "Admin line").
+# Ports are host-only.
 services:
   bookfollow-test:
     image: ghcr.io/ratherdashing/bookfollow:latest
+    build: .
     container_name: bookfollow-test
     environment:
       - ABS_POLL=0
-      - TAP_LOG=0
       - TZ=${TZ:-America/New_York}
     volumes:
       - ${BOOKBRIDGE_DATA}:/data:ro
@@ -17,7 +18,6 @@ services:
     ports:
       - "127.0.0.1:8192:8092"
       - "127.0.0.1:8193:8093"
-      - "127.0.0.1:8194:8094"
     cpus: 1.0
     mem_limit: 1g
     healthcheck:

@@ -98,6 +98,13 @@ class Reports:
             # (look, exact position, session, then the position rounded down). The next play
             # starts from the exact position, so: paused, exactly here.
             kind = "pause"
+            if tick and last and last[2] in ("pause", "seen") and 1.5 < cur - last[1] <= 3.6 * dt + 5.0:
+                # Except: on a 5 s mark and further on than where it was paused. Play was
+                # pressed after a short pause (which sends nothing) and this is the timer's
+                # report, held back until the app came to the front (20:49:53). It is playing.
+                # Kept as "seen", not "timed": it says nothing about when the timer fires next.
+                self.last = (now, cur, "seen")
+                return "timed"
         self.last = (now, cur, kind)
         return kind
 

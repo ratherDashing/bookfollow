@@ -36,7 +36,7 @@ if not log.handlers:
 DB = os.getenv("BB_DB", "/data/database.db")
 ABS_URL = os.getenv("ABS_URL", "http://localhost:13378").rstrip("/")
 ABS_KEY = os.getenv("ABS_KEY", "")
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 PORT = int(os.getenv("PORT", "8092"))
 ADMIN_PORT = int(os.getenv("ADMIN_PORT", "8093"))
 POLL_SECONDS = float(os.getenv("POLL_SECONDS", "1.0"))

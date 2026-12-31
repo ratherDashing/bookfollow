@@ -167,6 +167,19 @@ r.wait(5); r.send(pos + 5.0)
 r.wait(3)
 r.check("pause on a 5 s mark (tap)", playing=False, near=pos + 5)
 
+# --- with the tap: short pause, play (silent), then the app comes to the front and sends the
+# --- timer's report late, right after its look; the next one follows 1.3 s later (20:49:53)
+r = Rig(("tap",), start=3050.0, rate=1.25)
+r.send(3050.0)
+r.wait(13); r.get(); r.wait(0.03); r._report(3053.0)          # pause, with a look
+r.wait(1); r.check("pause with a look", playing=False, near=3053)
+r.wait(21.3); r.get(); r.wait(0.03); r._report(3075.0)        # play was pressed ~18 s ago
+r.wait(0.5); r.check("late timer report after a look", playing=True, near=3076, tol=2.5)
+r.wait(0.8); r.send(3080.003)
+r.wait(3); r.check("and the next timed report", playing=True, near=3084, tol=2.5)
+r.wait(1.9); r._report(3086.001); r.wait(0.01); r._report(3085.003)
+r.wait(2); r.check("then a real pause", playing=False, near=3086)
+
 # --- with the tap: play after a long pause is seen at once, and starts from the paused spot
 r = Rig(("tap",), start=6000.0)
 r.send(6000.0)

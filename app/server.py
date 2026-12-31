@@ -180,9 +180,10 @@ def hms(t):
     return "%d:%02d:%02d" % (t // 3600, t % 3600 // 60, t % 60)
 
 
-def audio_place(book, t):
+def audio_place(book, t, rate=1.0):
     """Where audio second t is, in words a listener can scrub to: chapter and time into it,
-    then the time from the start of the book."""
+    then the time from the start of the book. Player apps show times divided by the playback
+    speed (Absorb does), so with a speed other than 1 the times are given that way."""
     chs = CHAPTERS.get(book.abs_id)
     if chs is None and ABS_KEY:
         try:
@@ -193,12 +194,18 @@ def audio_place(book, t):
             CHAPTERS[book.abs_id] = chs
         except Exception as e:
             log.warning("chapters: %r", e)
+    if not 0.4 <= rate <= 3.6:
+        rate = 1.0
     lines = []
     for c in chs or []:
-        if float(c.get("start", 0)) <= t < float(c.get("end", 0)):
-            lines.append("%s\n%s into the chapter" % (c.get("title") or "Chapter", hms(t - float(c["start"]))))
+        start, end = float(c.get("start", 0)), float(c.get("end", 0))
+        # a sentence the alignment puts in a chapter's last moments opens the next one
+        if start - 3.0 <= t < end - 3.0 or (c is chs[-1] and t >= start - 3.0):
+            lines.append("%s\n%s into the chapter" % (c.get("title") or "Chapter", hms(max(0.0, t - start) / rate)))
             break
-    lines.append("%s from the start of the book" % hms(t))
+    lines.append("%s from the start of the book" % hms(t / rate))
+    if abs(rate - 1.0) > 0.01:
+        lines.append("(as the player shows it at %sx)" % ("%.2f" % rate).rstrip("0").rstrip("."))
     return "\n\n".join(lines)
 
 
@@ -338,7 +345,8 @@ class Client:
         if ch is None:
             return await self.send({"type": "seek", "ok": False, "msg": "Could not find that spot in the audiobook."})
         i, t = self.book.sentence_at(ch)
-        where = await loop.run_in_executor(None, audio_place, self.book, t)
+        rate = self.tracker.rate if self.tracker.rate_known else 1.0
+        where = await loop.run_in_executor(None, audio_place, self.book, t, rate)
         log.info("%s asked for the audiobook time of sentence %d: %.1f", self.name, i, t)
         await self.send({"type": "seek", "ok": True, "t": round(t, 1), "timeout": 30,
                          "msg": "This sentence is at\n\n" + where})
